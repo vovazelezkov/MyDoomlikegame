@@ -1,0 +1,1046 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Doom JS: Reforged v4.0 (Full 3D Floors & High-Poly Guns)</title>
+    <style>
+        body { margin: 0; background: #050505; overflow: hidden; color: #fff; font-family: 'Courier New', monospace; user-select: none; }
+        canvas { display: block; width: 100vw; height: 100vh; image-rendering: pixelated; }
+        
+        /* UI */
+        .ui-layer { position: absolute; bottom: 0; left: 0; width: 100%; height: 100px; display: flex; justify-content: space-between; align-items: flex-end; padding: 0 20px 20px; box-sizing: border-box; pointer-events: none; z-index: 1; }
+        .stat-box { 
+            background: rgba(0,0,0,0.8); border: 3px solid #444; border-radius: 4px;
+            padding: 10px 15px; font-size: 24px; font-weight: bold; min-width: 140px;
+            box-shadow: 0 0 10px rgba(0,0,0,0.5);
+            display: flex; flex-direction: column; align-items: center;
+        }
+        .stat-label { font-size: 12px; color: #aaa; margin-bottom: 2px; }
+        
+        #face-container {
+            width: 100px; height: 120px;
+            background: #222; border: 4px solid #555; border-bottom: none;
+            position: relative; bottom: -20px; box-shadow: 0 0 15px #000;
+        }
+        #face-canvas { width: 100%; height: 100%; image-rendering: pixelated; }
+
+        #flash { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: red; opacity: 0; pointer-events: none; transition: opacity 0.1s; z-index: 2;}
+        #hud-center { position: absolute; top: 30%; left: 50%; transform: translate(-50%, -50%); text-align: center; pointer-events: none; text-shadow: 2px 2px 0 #000; z-index: 3; }
+        
+        .buffs { position: absolute; top: 20px; left: 20px; display: flex; flex-direction: column; gap: 5px; z-index: 3;}
+        .buff { background: rgba(0,0,0,0.8); padding: 5px 10px; border-left: 4px solid #fff; font-size: 14px; opacity: 0.9; display: none; text-shadow: 1px 1px 0 #000; }
+        
+        #crosshair {
+            position: absolute; top: 50%; left: 50%; width: 4px; height: 4px;
+            background: #0f0; transform: translate(-50%, -50%);
+            box-shadow: 0 0 4px #0f0; pointer-events: none; z-index: 3;
+        }
+        
+        /* MENU */
+        #main-menu {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.95);
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            z-index: 10;
+        }
+        h1 { font-size: 60px; color: #d00; text-shadow: 4px 4px 0 #500; margin: 0 0 40px 0; text-transform: uppercase; letter-spacing: 5px; }
+        .menu-btn {
+            background: #222; border: 2px solid #555; color: #fff; padding: 15px 40px;
+            margin: 10px; font-size: 24px; cursor: pointer; font-family: 'Courier New';
+            width: 300px; text-align: center; transition: 0.2s;
+        }
+        .menu-btn:hover { background: #d00; border-color: #f00; transform: scale(1.05); color: #000; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div id="main-menu">
+        <h1>DOOM REFORGED v4</h1>
+        <div class="menu-btn" onclick="startGame(0.7)">I'M TOO YOUNG TO DIE</div>
+        <div class="menu-btn" onclick="startGame(1.0)">HURT ME PLENTY</div>
+        <div class="menu-btn" onclick="startGame(1.8)">NIGHTMARE</div>
+        <p style="color:#666; margin-top:20px">High Performance Mode Recommended</p>
+    </div>
+
+    <div id="flash"></div>
+    <div id="crosshair"></div>
+    <div id="hud-center"></div>
+    
+    <div class="buffs">
+        <div id="sector-display" class="buff" style="display:block; border-color:#fff; color:#fff">SECTOR: 1 (BASE)</div>
+        <div id="msg-speed" class="buff" style="border-color:#0ff; color:#0ff">>> SPEED BOOST</div>
+        <div id="msg-weapon" class="buff" style="border-color:#fa0; color:#fa0"></div>
+    </div>
+
+    <canvas id="tex-cache" style="display:none"></canvas>
+    <canvas id="screen"></canvas>
+
+    <div class="ui-layer">
+        <div class="stat-box" style="border-color:#00aa00">
+            <span class="stat-label">HEALTH</span>
+            <span id="hp" style="color:#0f0">100%</span>
+        </div>
+        <div id="face-container">
+            <canvas id="face-canvas" width="50" height="60"></canvas>
+        </div>
+        <div class="stat-box" style="border-color:#aaaa00">
+            <span class="stat-label">AMMO / WEP</span>
+            <span id="ammo" style="color:#ff0">40</span>
+            <span id="weapon-name" style="font-size:14px; color:#aaa; margin-top:5px">PISTOL</span>
+        </div>
+    </div>
+
+<script>
+const canvas = document.getElementById('screen');
+// Use alpha: false for better performance
+const ctx = canvas.getContext('2d', { alpha: false });
+const faceCanvas = document.getElementById('face-canvas');
+const faceCtx = faceCanvas.getContext('2d');
+const flashEl = document.getElementById('flash');
+const mainMenu = document.getElementById('main-menu');
+const sectorDisplay = document.getElementById('sector-display');
+
+// --- SETTINGS ---
+// Resolution reduced slightly for performance with 3D floors
+const WIDTH = 480; 
+const HEIGHT = 320;
+canvas.width = WIDTH; canvas.height = HEIGHT;
+const SENSITIVITY = 0.003;
+
+let GAME_ACTIVE = false;
+let DIFFICULTY = 1.0;
+let SECTOR = 1;
+let SECTOR_TYPE = 'base'; // base, labs, hell
+
+// --- TEXTURE MANAGER ---
+const TEX_SIZE = 64;
+// We will store texture pixel data for fast floor casting
+const textureData = {}; 
+const textureImages = {}; // Keep images for walls
+
+function initTextures() {
+    function createTex(id, drawFn) {
+        let c = document.createElement('canvas');
+        c.width = TEX_SIZE; c.height = TEX_SIZE;
+        let cx = c.getContext('2d');
+        drawFn(cx);
+        textureImages[id] = c;
+        // Store raw data for floor casting
+        textureData[id] = cx.getImageData(0,0,TEX_SIZE,TEX_SIZE).data;
+    }
+
+    // --- BASE ---
+    createTex(1, cx => { // Concrete Wall
+        cx.fillStyle = '#666'; cx.fillRect(0,0,64,64);
+        for(let i=0; i<300; i++) { cx.fillStyle = Math.random()>0.5 ? '#777' : '#555'; cx.fillRect(Math.random()*64, Math.random()*64, 2, 2); }
+        cx.strokeStyle = '#444'; cx.beginPath(); cx.moveTo(10,10); cx.lineTo(20, 25); cx.stroke();
+    });
+    createTex(11, cx => { // Asphalt Floor (Base)
+        cx.fillStyle = '#333'; cx.fillRect(0,0,64,64);
+        for(let i=0; i<500; i++) { cx.fillStyle = Math.random()>0.5?'#3a3a3a':'#2a2a2a'; cx.fillRect(Math.random()*64, Math.random()*64, 2, 2); }
+    });
+    createTex(12, cx => { // Ceiling Base
+        cx.fillStyle = '#222'; cx.fillRect(0,0,64,64);
+        cx.strokeStyle = '#111'; cx.lineWidth=2; cx.strokeRect(0,0,64,64);
+    });
+
+    createTex(2, cx => { // Metal
+        let grd = cx.createLinearGradient(0,0,64,64); grd.addColorStop(0, '#445'); grd.addColorStop(1, '#223');
+        cx.fillStyle = grd; cx.fillRect(0,0,64,64);
+        cx.strokeStyle = '#667'; cx.lineWidth=2; cx.strokeRect(2,2,60,60);
+        cx.fillStyle = '#000'; cx.globalAlpha=0.2; cx.fillRect(10, 20, 44, 5); cx.fillRect(10, 40, 44, 5);
+    });
+    createTex(3, cx => { // Brick
+        cx.fillStyle = '#532'; cx.fillRect(0,0,64,64);
+        let bw=16, bh=8;
+        for(let y=0; y<64; y+=bh) {
+            let off = (y/bh)%2===0 ? 0 : bw/2;
+            for(let x=-bw; x<64; x+=bw) { cx.fillStyle = (Math.random()>0.2) ? '#843' : '#732'; cx.fillRect(x+off+1, y+1, bw-2, bh-2); }
+        }
+    });
+
+    // --- LABS ---
+    createTex(5, cx => { // White Wall
+        cx.fillStyle = '#ddd'; cx.fillRect(0,0,64,64); cx.fillStyle = '#fff'; cx.fillRect(0,0,64,2); cx.fillStyle = '#ccc'; cx.fillRect(0,62,64,2);
+    });
+    createTex(6, cx => { // Tiles Wall
+        cx.fillStyle = '#eee'; cx.fillRect(0,0,64,64); cx.strokeStyle = '#bbb'; cx.lineWidth=1;
+        for(let i=0; i<=64; i+=16) { cx.beginPath(); cx.moveTo(i,0); cx.lineTo(i,64); cx.stroke(); cx.beginPath(); cx.moveTo(0,i); cx.lineTo(64,i); cx.stroke(); }
+    });
+    createTex(7, cx => { // Vent Wall
+        cx.fillStyle = '#ccc'; cx.fillRect(0,0,64,64); cx.fillStyle = '#444'; cx.fillRect(10, 10, 44, 44);
+        cx.fillStyle = '#222'; for(let y=14; y<50; y+=4) cx.fillRect(14, y, 36, 2);
+    });
+    createTex(13, cx => { // Lab Floor (White Tiles)
+        cx.fillStyle = '#ccd'; cx.fillRect(0,0,64,64);
+        cx.fillStyle = '#dde'; cx.fillRect(2,2,30,30); cx.fillRect(34,34,28,28);
+    });
+    createTex(14, cx => { // Lab Ceiling (Dark Tech)
+        cx.fillStyle = '#222'; cx.fillRect(0,0,64,64);
+        cx.strokeStyle = '#444'; cx.beginPath(); cx.moveTo(0,0); cx.lineTo(64,64); cx.moveTo(64,0); cx.lineTo(0,64); cx.stroke();
+    });
+
+    // --- HELL ---
+    createTex(4, cx => { // Meat Wall
+        cx.fillStyle = '#411'; cx.fillRect(0,0,64,64);
+        for(let i=0; i<64; i++) { cx.strokeStyle = (Math.random()>0.5)?'#622':'#300'; cx.beginPath(); cx.moveTo(i, 0); cx.lineTo(i+Math.sin(i/5)*5, 64); cx.stroke(); }
+    });
+    createTex(8, cx => { // Netherrack
+        cx.fillStyle = '#422'; cx.fillRect(0,0,64,64);
+        for(let i=0; i<400; i++) { cx.fillStyle = Math.random()>0.5 ? '#633' : '#311'; cx.fillRect(Math.random()*64, Math.random()*64, 3, 3); }
+    });
+    createTex(10, cx => { // Magma Wall/Floor
+        cx.fillStyle = '#200'; cx.fillRect(0,0,64,64);
+        // Bright Lava Cracks
+        cx.strokeStyle = '#fa0'; cx.lineWidth = 3; cx.shadowBlur = 5; cx.shadowColor='#f00';
+        for(let i=0; i<5; i++) {
+            cx.beginPath(); cx.moveTo(Math.random()*64, Math.random()*64); 
+            cx.lineTo(Math.random()*64, Math.random()*64); cx.stroke();
+        }
+        cx.shadowBlur=0;
+    });
+    createTex(15, cx => { // Hell Ceiling (Dark Rock)
+        cx.fillStyle = '#100'; cx.fillRect(0,0,64,64);
+        for(let i=0; i<100; i++) { cx.fillStyle = '#210'; cx.fillRect(Math.random()*64, Math.random()*64, 4,4); }
+    });
+
+    createTex(9, cx => { // Exit
+        cx.fillStyle = '#0f0'; cx.fillRect(0,0,64,64); cx.fillStyle = '#fff'; cx.font='10px Arial'; cx.fillText('EXIT', 20, 35); cx.strokeStyle = '#fff'; cx.lineWidth=3; cx.strokeRect(5,5,54,54);
+    });
+}
+
+// --- MAP GEN ---
+const MAP_SIZE = 64;
+let mapGrid = new Uint8Array(MAP_SIZE * MAP_SIZE);
+
+function inBounds(x, y) { return x > 1 && x < MAP_SIZE - 2 && y > 1 && y < MAP_SIZE - 2; }
+
+function generateMap(sectorNum) {
+    for(let i=0; i<mapGrid.length; i++) mapGrid[i] = 1;
+
+    let rooms = [];
+    const roomCount = 6 + Math.floor(Math.random() * 3) + (sectorNum > 3 ? 2 : 0); 
+    
+    // Choose wall set
+    let wallOptions = [1, 2, 3]; 
+    if (SECTOR_TYPE === 'labs') wallOptions = [5, 6, 7];
+    if (SECTOR_TYPE === 'hell') wallOptions = [4, 8, 10];
+
+    // Floor/Ceiling Textures
+    let floorTex = 11; let ceilTex = 12;
+    if(SECTOR_TYPE === 'labs') { floorTex=13; ceilTex=14; }
+    if(SECTOR_TYPE === 'hell') { floorTex=10; ceilTex=15; }
+    
+    // Store texture config for the sector globally
+    window.currentFloorTex = floorTex;
+    window.currentCeilTex = ceilTex;
+
+    for (let i = 0; i < roomCount; i++) {
+        let wallType = wallOptions[Math.floor(Math.random() * wallOptions.length)];
+        let baseW = 6 + Math.floor(Math.random() * 8);
+        let baseH = 6 + Math.floor(Math.random() * 8);
+        let baseX = Math.floor(Math.random() * (MAP_SIZE - baseW - 4)) + 2;
+        let baseY = Math.floor(Math.random() * (MAP_SIZE - baseH - 4)) + 2;
+        
+        let overlap = false;
+        for (let r of rooms) {
+             if (baseX < r.x + r.w + 2 && baseX + baseW + 2 > r.x &&
+                 baseY < r.y + r.h + 2 && baseY + baseH + 2 > r.y) { overlap = true; break; }
+        }
+        
+        if (!overlap || i === 0) {
+            rooms.push({ x: baseX, y: baseY, w: baseW, h: baseH, wall: wallType });
+            for (let y = baseY; y < baseY + baseH; y++) {
+                for (let x = baseX; x < baseX + baseW; x++) {
+                    mapGrid[x + y * MAP_SIZE] = 0;
+                    // Decorate walls
+                    for(let dy=-1; dy<=1; dy++) for(let dx=-1; dx<=1; dx++) {
+                        if (mapGrid[(x+dx)+(y+dy)*MAP_SIZE] !== 0) mapGrid[(x+dx)+(y+dy)*MAP_SIZE] = wallType;
+                    }
+                }
+            }
+        }
+    }
+
+    // Tunnels - FIX: Apply texture to tunnel walls
+    for (let i = 0; i < rooms.length - 1; i++) {
+        let p1 = {x: rooms[i].x + rooms[i].w/2, y: rooms[i].y + rooms[i].h/2};
+        let p2 = {x: rooms[i+1].x + rooms[i+1].w/2, y: rooms[i+1].y + rooms[i+1].h/2};
+        let wallType = rooms[i].wall; // Use wall type of starting room
+
+        let minX = Math.floor(Math.min(p1.x, p2.x)), maxX = Math.ceil(Math.max(p1.x, p2.x));
+        let minY = Math.floor(Math.min(p1.y, p2.y)), maxY = Math.ceil(Math.max(p1.y, p2.y));
+
+        // Horizontal
+        for (let x = minX; x <= maxX; x++) {
+            let y = Math.floor(p1.y);
+            mapGrid[x + y * MAP_SIZE] = 0;
+            if(mapGrid[x + (y-1) * MAP_SIZE] !== 0) mapGrid[x + (y-1) * MAP_SIZE] = wallType;
+            if(mapGrid[x + (y+1) * MAP_SIZE] !== 0) mapGrid[x + (y+1) * MAP_SIZE] = wallType;
+        }
+        // Vertical
+        for (let y = minY; y <= maxY; y++) {
+            let x = Math.floor(p2.x);
+            mapGrid[x + y * MAP_SIZE] = 0;
+            if(mapGrid[(x-1) + y * MAP_SIZE] !== 0) mapGrid[(x-1) + y * MAP_SIZE] = wallType;
+            if(mapGrid[(x+1) + y * MAP_SIZE] !== 0) mapGrid[(x+1) + y * MAP_SIZE] = wallType;
+        }
+    }
+
+    player.x = rooms[0].x + rooms[0].w/2;
+    player.y = rooms[0].y + rooms[0].h/2;
+    let lastRoom = rooms[rooms.length - 1];
+    mapGrid[Math.floor(lastRoom.x + lastRoom.w/2) + Math.floor(lastRoom.y + lastRoom.h/2) * MAP_SIZE] = 9; 
+}
+
+function getWall(x, y) {
+    let ix = Math.floor(x), iy = Math.floor(y);
+    if (ix < 0 || ix >= MAP_SIZE || iy < 0 || iy >= MAP_SIZE) return 1;
+    return mapGrid[ix + iy * MAP_SIZE];
+}
+
+// --- PLAYER & WEAPONS ---
+const WEAPONS = [
+    { id: 0, name: 'PISTOL',  damage: 15, delay: 250, spread: 0.02 },
+    { id: 1, name: 'SHOTGUN', damage: 18, pellets: 8, delay: 1000, spread: 0.15 },
+    { id: 2, name: 'PLASMA',  damage: 7, delay: 40,  spread: 0.04 }
+];
+
+const player = { 
+    x: 0, y: 0, dir: 0, fov: Math.PI / 2.5, 
+    hp: 110, ammo: 150, speed: 0, baseSpeed: 0.08, 
+    isFiring: 0, lastShotTime: 0, painTime: 0, walkWobble: 0,
+    buffs: { speed: 0 }, inventory: [true, false, false], currentWeapon: 0,
+    isPunching: false, punchTime: 0, punchCooldown: 500
+};
+
+// --- ENTITIES ---
+const ENEMY_TYPES = [
+    { name: 'Soldier', hp: 50, speed: 0.055, color: '#4a6', size: 1.0, damage: 10, ai: 'ranged', shootDelay: 1800 },
+    { name: 'Tank',    hp: 160,speed: 0.030, color: '#346', size: 1.4, damage: 25, ai: 'ranged', shootDelay: 3000 },
+    { name: 'Runner',  hp: 30, speed: 0.11,  color: '#b80', size: 0.8, damage: 8,  ai: 'melee',  shootDelay: 0 },
+    { name: 'Sniper',  hp: 40, speed: 0.04,  color: '#444', size: 0.9, damage: 30, ai: 'camper', shootDelay: 4000 },
+    { name: 'Elite',   hp: 200,speed: 0.07,  color: '#900', size: 1.1, damage: 15, ai: 'ranged', shootDelay: 1000 }
+];
+let enemies = [], bullets = [], particles = [], DROPS = [];
+
+// --- GAME LOGIC ---
+function startGame(diff) {
+    DIFFICULTY = diff; SECTOR = 1;
+    player.hp = 100; player.ammo = 150; player.inventory = [true, false, false]; player.currentWeapon = 0;
+    initTextures(); initSector();
+    mainMenu.style.display = 'none'; GAME_ACTIVE = true;
+    canvas.requestPointerLock();
+    requestAnimationFrame(loop);
+}
+
+function initSector() {
+    if (SECTOR < 3) SECTOR_TYPE = 'base';
+    else if (SECTOR < 5) SECTOR_TYPE = 'labs';
+    else SECTOR_TYPE = 'hell';
+    sectorDisplay.innerText = `SECTOR: ${SECTOR} (${SECTOR_TYPE.toUpperCase()})`;
+    sectorDisplay.style.color = (SECTOR_TYPE === 'hell') ? 'red' : '#fff';
+    generateMap(SECTOR);
+    populateSector();
+}
+
+function nextSector() {
+    SECTOR++;
+    flashEl.style.backgroundColor = "#fff";
+    flashEl.style.opacity = 1; setTimeout(() => flashEl.style.opacity = 0, 800);
+    initSector();
+}
+
+function populateSector() {
+    enemies = []; DROPS = []; bullets = []; particles = [];
+    let count = (8 + (SECTOR * 2)) * DIFFICULTY;
+    while(enemies.length < count) {
+        let x = Math.floor(Math.random()*MAP_SIZE)+0.5, y = Math.floor(Math.random()*MAP_SIZE)+0.5;
+        if (getWall(x, y) === 0 && Math.sqrt((player.x-x)**2+(player.y-y)**2)>8) {
+             let t = Math.floor(Math.random()*4);
+             if(SECTOR_TYPE==='hell') t = Math.random()>0.5?2:4;
+             enemies.push({ x: x, y: y, type: t, hp: ENEMY_TYPES[t].hp, dead: false, lastShotTime: Date.now()+Math.random()*2000, active: false, walkTime: 0 });
+        }
+    }
+}
+
+// Controls
+const keys = {};
+window.onkeydown = e => { keys[e.code] = true; if(e.code==='KeyF') tryPunch(); if(e.key==='1') player.currentWeapon=0; if(e.key==='2'&&player.inventory[1]) player.currentWeapon=1; if(e.key==='3'&&player.inventory[2]) player.currentWeapon=2; };
+window.onkeyup = e => keys[e.code] = false;
+window.onmousedown = () => { if(GAME_ACTIVE){ canvas.requestPointerLock(); tryShoot(); } };
+window.onmousemove = e => { if (document.pointerLockElement===canvas && GAME_ACTIVE) player.dir += e.movementX * SENSITIVITY; };
+
+function tryPunch() {
+    if(!player.isPunching && Date.now() - player.punchTime > player.punchCooldown) {
+        player.isPunching = true; player.punchTime = Date.now();
+        setTimeout(() => {
+            enemies.forEach(e => {
+                if(!e.dead && Math.sqrt((e.x-player.x)**2+(e.y-player.y)**2) < 1.5) {
+                     let a = Math.atan2(e.y-player.y, e.x-player.x) - player.dir;
+                     if (Math.abs(a) < 0.6) { e.hp-=20; e.active=true; spawnBlood(e.x,e.y); }
+                }
+            });
+        }, 150);
+        setTimeout(()=>player.isPunching=false, 300);
+    }
+}
+
+function tryShoot() {
+    if(player.isPunching) return;
+    let wep = WEAPONS[player.currentWeapon];
+    if(Date.now() - player.lastShotTime > wep.delay && player.ammo > 0) {
+        player.ammo--; player.lastShotTime = Date.now(); player.isFiring = 5; player.walkWobble += 6;
+        let shots = wep.pellets || 1;
+        for(let i=0; i<shots; i++) {
+            // FIX: Bullet aims exactly at center, spread applies to angle
+            let spread = (Math.random()-0.5) * wep.spread;
+            let dir = player.dir + spread;
+            bullets.push({x: player.x, y: player.y, dir: dir, speed: 1.2, owner: 'player', dmg: wep.damage});
+        }
+    }
+}
+
+function spawnBlood(x, y) { for(let i=0; i<5; i++) particles.push({x:x, y:y, z:0.5, vx:(Math.random()-0.5)*0.1, vy:(Math.random()-0.5)*0.1, vz:0.02, life:1, color:'#900'}); }
+
+// UPDATE LOOP
+function update() {
+    if (!GAME_ACTIVE) return;
+    if (player.hp <= 0) return;
+    
+    // Movement
+    let mx = 0, my = 0;
+    if (keys['KeyW']) { mx += Math.cos(player.dir); my += Math.sin(player.dir); }
+    if (keys['KeyS']) { mx -= Math.cos(player.dir); my -= Math.sin(player.dir); }
+    if (keys['KeyA']) { mx += Math.cos(player.dir - 1.57); my += Math.sin(player.dir - 1.57); }
+    if (keys['KeyD']) { mx += Math.cos(player.dir + 1.57); my += Math.sin(player.dir + 1.57); }
+    
+    if (mx!==0 || my!==0) {
+        player.speed = player.baseSpeed * (player.buffs.speed > Date.now() ? 1.5 : 1.0);
+        let nx = player.x + mx * player.speed;
+        let ny = player.y + my * player.speed;
+        if(getWall(nx, ny) === 9) nextSector();
+        if(getWall(nx, player.y) === 0) player.x = nx;
+        if(getWall(player.x, ny) === 0) player.y = ny;
+        player.walkWobble += 0.2;
+    }
+
+    if(keys['Mouse0'] && player.currentWeapon===2) tryShoot();
+    if(player.isFiring>0) player.isFiring--;
+    if(player.painTime>0) player.painTime--;
+
+    // Bullets
+    for(let i=bullets.length-1; i>=0; i--) {
+        let b = bullets[i];
+        b.x += Math.cos(b.dir)*b.speed; b.y += Math.sin(b.dir)*b.speed;
+        if(getWall(b.x, b.y) !== 0) { bullets.splice(i,1); continue; }
+        
+        if(b.owner === 'player') {
+            for(let e of enemies) {
+                if(!e.dead && Math.sqrt((e.x-b.x)**2+(e.y-b.y)**2) < ENEMY_TYPES[e.type].size*0.6) {
+                    e.hp -= b.dmg; e.active = true; spawnBlood(e.x, e.y);
+                    if(e.hp<=0) { e.dead=true; if(Math.random()>0.7) DROPS.push({x:e.x, y:e.y, type: Math.floor(Math.random()*2)}); }
+                    bullets.splice(i,1); break;
+                }
+            }
+        } else {
+            if(Math.sqrt((player.x-b.x)**2+(player.y-b.y)**2) < 0.5) {
+                player.hp -= b.dmg; player.painTime=20; flashEl.style.opacity=0.5; setTimeout(()=>flashEl.style.opacity=0,100); bullets.splice(i,1);
+            }
+        }
+    }
+
+    // Enemies - УДАЛЯЕМ МЕРТВЫХ ВРАГОВ
+    enemies = enemies.filter(e => !e.dead);
+    
+    enemies.forEach(e => {
+        if(e.dead) return;
+        let d = Math.sqrt((e.x-player.x)**2+(e.y-player.y)**2);
+        // Activation
+        if(!e.active && d < 15) {
+            // Line of sight check
+            let dx = player.x - e.x, dy = player.y - e.y, step = Math.max(Math.abs(dx), Math.abs(dy));
+            let clear = true;
+            for(let i=0; i<step; i++) if(getWall(e.x+dx*(i/step), e.y+dy*(i/step))!==0) clear=false;
+            if(clear) e.active = true;
+        }
+        if(e.active) {
+            let type = ENEMY_TYPES[e.type];
+            if(type.ai === 'melee' && d < 1) {
+                if(Date.now()-e.lastShotTime > 500) { player.hp -= type.damage * DIFFICULTY; player.painTime=30; e.lastShotTime=Date.now(); }
+            } else if (d < 30) {
+                 // Shoot
+                 if(type.ai !== 'melee' && Date.now()-e.lastShotTime > type.shootDelay/DIFFICULTY) {
+                     bullets.push({x:e.x, y:e.y, dir: Math.atan2(player.y-e.y, player.x-e.x), speed: 0.3*DIFFICULTY, owner:'enemy', dmg: type.damage});
+                     e.lastShotTime = Date.now();
+                 }
+                 // Move
+                 if(d > 1) {
+                    let moveSpeed = type.speed * DIFFICULTY;
+                    let mx = (player.x-e.x)/d * moveSpeed, my = (player.y-e.y)/d * moveSpeed;
+                    if(getWall(e.x+mx, e.y)===0) e.x+=mx; 
+                    if(getWall(e.x, e.y+my)===0) e.y+=my;
+                    e.walkTime+=0.2;
+                 }
+            }
+        }
+    });
+
+    // Loot
+    for(let i=DROPS.length-1; i>=0; i--) {
+        if(Math.sqrt((player.x-DROPS[i].x)**2+(player.y-DROPS[i].y)**2) < 0.8) {
+             if(DROPS[i].type===0 && player.hp<100) player.hp+=25;
+             if(DROPS[i].type===1) player.ammo+=20;
+             DROPS.splice(i,1);
+        }
+    }
+
+    document.getElementById('hp').innerText = Math.ceil(player.hp) + '%';
+    document.getElementById('ammo').innerText = player.ammo;
+    document.getElementById('weapon-name').innerText = WEAPONS[player.currentWeapon].name;
+}
+
+// --- RENDERING (RAYCASTING + 3D FLOORS) ---
+
+function draw() {
+    if(!GAME_ACTIVE) return;
+
+    // Create a buffer for pixels (Performance optimization)
+    let imgData = ctx.createImageData(WIDTH, HEIGHT);
+    let buf = new Uint32Array(imgData.data.buffer);
+    let zBuffer = new Array(WIDTH).fill(0);
+
+    // Floor & Ceiling Casting (Wolfenstein 3D style)
+    // We map screen Y to floor distance, then calculate texture coordinate
+    let floorTexId = window.currentFloorTex;
+    let ceilTexId = window.currentCeilTex;
+    let fData = textureData[floorTexId];
+    let cData = textureData[ceilTexId];
+
+    // Pre-calculate cos/sin for player dir
+    let dirX = Math.cos(player.dir);
+    let dirY = Math.sin(player.dir);
+    let planeX = -dirY * 0.66; // FOV variant
+    let planeY = dirX * 0.66;
+
+    for(let y = HEIGHT / 2 + 1; y < HEIGHT; y++) {
+        // rayDir for leftmost ray (x = 0) and rightmost ray (x = w)
+        let rayDirX0 = dirX - planeX;
+        let rayDirY0 = dirY - planeY;
+        let rayDirX1 = dirX + planeX;
+        let rayDirY1 = dirY + planeY;
+
+        // Current y position compared to the center of the screen (the horizon)
+        let p = y - HEIGHT / 2;
+        let posZ = 0.5 * HEIGHT;
+
+        // Vertical position of the camera.
+        let rowDistance = posZ / p;
+
+        // Calculate the real world step vector we have to add for each x (parallel to camera plane)
+        // adding step by step avoids multiplications with a weight in the inner loop
+        let floorStepX = rowDistance * (rayDirX1 - rayDirX0) / WIDTH;
+        let floorStepY = rowDistance * (rayDirY1 - rayDirY0) / WIDTH;
+
+        // real world coordinates of the leftmost column. This will be updated as we step to the right.
+        let floorX = player.x + rowDistance * rayDirX0;
+        let floorY = player.y + rowDistance * rayDirY0;
+
+        for(let x = 0; x < WIDTH; ++x) {
+            // the cell coord is simply (floorX, floorY)
+            let cellX = Math.floor(floorX);
+            let cellY = Math.floor(floorY);
+
+            // get the texture coordinate from the fractional part
+            let tx = Math.floor(TEX_SIZE * (floorX - cellX)) & (TEX_SIZE - 1);
+            let ty = Math.floor(TEX_SIZE * (floorY - cellY)) & (TEX_SIZE - 1);
+
+            floorX += floorStepX;
+            floorY += floorStepY;
+
+            // FLOOR COLOR
+            // Get color from texture data
+            let texIdx = (TEX_SIZE * ty + tx) * 4;
+            // Shading
+            let shade = 1.0 / (rowDistance * 0.5 + 1); // Simple distance fog
+            
+            // Floor
+            let fr = fData[texIdx] * shade;
+            let fg = fData[texIdx+1] * shade;
+            let fb = fData[texIdx+2] * shade;
+            buf[y * WIDTH + x] = (255 << 24) | (fb << 16) | (fg << 8) | fr;
+
+            // Ceiling (symmetrical)
+            let cr = cData[texIdx] * shade;
+            let cg = cData[texIdx+1] * shade;
+            let cb = cData[texIdx+2] * shade;
+            buf[(HEIGHT - y - 1) * WIDTH + x] = (255 << 24) | (cb << 16) | (cg << 8) | cr;
+        }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+
+    // Walls Raycasting (Standard)
+    for(let x = 0; x < WIDTH; x+=1) { // Step 1 for best quality
+        let cameraX = 2 * x / WIDTH - 1;
+        let rayDirX = dirX + planeX * cameraX;
+        let rayDirY = dirY + planeY * cameraX;
+        
+        let mapX = Math.floor(player.x), mapY = Math.floor(player.y);
+        let sideDistX, sideDistY;
+        let deltaDistX = Math.abs(1/rayDirX), deltaDistY = Math.abs(1/rayDirY);
+        let perpWallDist;
+        let stepX, stepY;
+        let hit = 0, side = 0;
+
+        if (rayDirX < 0) { stepX = -1; sideDistX = (player.x - mapX) * deltaDistX; }
+        else { stepX = 1; sideDistX = (mapX + 1.0 - player.x) * deltaDistX; }
+        if (rayDirY < 0) { stepY = -1; sideDistY = (player.y - mapY) * deltaDistY; }
+        else { stepY = 1; sideDistY = (mapY + 1.0 - player.y) * deltaDistY; }
+
+        let wallType = 0;
+        while (hit === 0) {
+            if (sideDistX < sideDistY) { sideDistX += deltaDistX; mapX += stepX; side = 0; }
+            else { sideDistY += deltaDistY; mapY += stepY; side = 1; }
+            wallType = getWall(mapX, mapY);
+            if (wallType > 0) hit = 1;
+        }
+
+        if (side === 0) perpWallDist = (mapX - player.x + (1 - stepX) / 2) / rayDirX;
+        else perpWallDist = (mapY - player.y + (1 - stepY) / 2) / rayDirY;
+
+        zBuffer[x] = perpWallDist; // Store for sprites
+
+        let lineHeight = Math.floor(HEIGHT / perpWallDist);
+        let drawStart = -lineHeight / 2 + HEIGHT / 2;
+        let drawEnd = lineHeight / 2 + HEIGHT / 2;
+
+        let wallX;
+        if (side == 0) wallX = player.y + perpWallDist * rayDirY;
+        else           wallX = player.x + perpWallDist * rayDirX;
+        wallX -= Math.floor(wallX);
+
+        let texX = Math.floor(wallX * TEX_SIZE);
+        if(side == 0 && rayDirX > 0) texX = TEX_SIZE - texX - 1;
+        if(side == 1 && rayDirY < 0) texX = TEX_SIZE - texX - 1;
+
+        // Draw Wall Slice
+        let tex = textureImages[wallType] || textureImages[1];
+        let shade = Math.min(1, 2.0 / perpWallDist); 
+        ctx.globalAlpha = 1.0;
+        ctx.drawImage(tex, texX, 0, 1, TEX_SIZE, x, drawStart, 1, lineHeight);
+        
+        // Shadow
+        ctx.fillStyle = `rgba(0,0,0,${1-shade})`;
+        ctx.fillRect(x, drawStart, 1, lineHeight);
+    }
+
+    // Sprites
+    let sprites = [
+        ...enemies.map(e=>({o:e, t:'en'})),
+        ...bullets.map(b=>({o:b, t:'bl'})),
+        ...DROPS.map(d=>({o:d, t:'lt'})),
+        ...particles.map(p=>({o:p, t:'pt'}))
+    ];
+    
+    // Calculate sprite distances
+    sprites.forEach(s => {
+        s.dist = ((player.x - s.o.x)**2 + (player.y - s.o.y)**2);
+    });
+    sprites.sort((a,b) => b.dist - a.dist);
+
+    sprites.forEach(s => {
+        let obj = s.o;
+        let spriteX = obj.x - player.x;
+        let spriteY = obj.y - player.y;
+
+        let invDet = 1.0 / (planeX * dirY - dirX * planeY);
+        let transformX = invDet * (dirY * spriteX - dirX * spriteY);
+        let transformY = invDet * (-planeY * spriteX + planeX * spriteY); // Depth inside screen
+
+        if(transformY > 0) {
+            let spriteScreenX = Math.floor((WIDTH / 2) * (1 + transformX / transformY));
+            let spriteHeight = Math.abs(Math.floor(HEIGHT / transformY)); 
+            let spriteWidth = Math.abs(Math.floor(HEIGHT / transformY)); 
+            let drawStartY = -spriteHeight / 2 + HEIGHT / 2;
+            let drawStartX = -spriteWidth / 2 + spriteScreenX;
+
+            // Simple Z-check on center
+            if(transformY < zBuffer[Math.min(WIDTH-1, Math.max(0, Math.floor(spriteScreenX)))]) {
+                if(s.t === 'en') drawDetailedEnemySprite(drawStartX, drawStartY, spriteWidth, spriteHeight, obj);
+                else if (s.t === 'lt') drawLootSprite(drawStartX, drawStartY, spriteWidth, obj);
+                else if (s.t === 'bl') {
+                    ctx.fillStyle = (obj.owner==='player')?'#ff0':'#f00';
+                    ctx.beginPath(); ctx.arc(spriteScreenX, drawStartY+spriteHeight/2, spriteWidth*0.1, 0, 6.28); ctx.fill();
+                }
+                else if (s.t === 'pt') {
+                    ctx.fillStyle = obj.color; ctx.fillRect(spriteScreenX, drawStartY + spriteHeight*(1-obj.z), spriteWidth*0.05, spriteWidth*0.05);
+                    obj.x+=obj.vx; obj.y+=obj.vy; obj.z-=obj.vz; obj.life-=0.05; if(obj.z<0)obj.z=0;
+                }
+            }
+        }
+    });
+
+    drawWeapon();
+    drawHand();
+    drawFace();
+}
+
+function drawDetailedEnemySprite(x, y, w, h, e) {
+    let type = ENEMY_TYPES[e.type];
+    ctx.save();
+    ctx.translate(x + w/2, y + h);
+    
+    // Different enemy types have different detailed appearances
+    if (e.type === 0) { // Soldier
+        // Body (30+ parts)
+        ctx.fillStyle = type.color;
+        ctx.fillRect(-w*0.15, -h*0.9, w*0.3, h*0.9); // Torso
+        
+        // Head
+        ctx.fillStyle = '#dcb';
+        ctx.fillRect(-w*0.1, -h*0.95, w*0.2, h*0.2);
+        
+        // Helmet
+        ctx.fillStyle = '#666';
+        ctx.beginPath();
+        ctx.arc(0, -h*0.85, w*0.12, 0, Math.PI * 2);
+        ctx.fill();
+        
+        // Arms
+        ctx.fillStyle = type.color;
+        ctx.fillRect(-w*0.25, -h*0.7, w*0.15, h*0.4); // Left arm
+        ctx.fillRect(w*0.1, -h*0.7, w*0.15, h*0.4); // Right arm
+        
+        // Legs
+        ctx.fillStyle = '#333';
+        ctx.fillRect(-w*0.12, -h*0.1, w*0.08, h*0.5); // Left leg
+        ctx.fillRect(w*0.04, -h*0.1, w*0.08, h*0.5); // Right leg
+        
+        // Weapon
+        ctx.fillStyle = '#555';
+        ctx.fillRect(w*0.15, -h*0.5, w*0.2, w*0.05);
+        
+        // Face details
+        ctx.fillStyle = '#000';
+        ctx.fillRect(-w*0.04, -h*0.82, w*0.02, w*0.02); // Left eye
+        ctx.fillRect(w*0.02, -h*0.82, w*0.02, w*0.02); // Right eye
+        ctx.fillRect(-w*0.01, -h*0.78, w*0.02, w*0.01); // Mouth
+        
+        // Armor details
+        ctx.strokeStyle = '#222';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(-w*0.14, -h*0.89, w*0.28, h*0.4); // Chest plate
+        
+        // Shoulder pads
+        ctx.fillStyle = '#444';
+        ctx.fillRect(-w*0.2, -h*0.65, w*0.1, h*0.15);
+        ctx.fillRect(w*0.1, -h*0.65, w*0.1, h*0.15);
+        
+    } else if (e.type === 1) { // Tank (Heavy armor)
+        // Large armored body
+        ctx.fillStyle = type.color;
+        ctx.fillRect(-w*0.25, -h*0.8, w*0.5, h*0.8);
+        
+        // Helmet/Head
+        ctx.fillStyle = '#222';
+        ctx.fillRect(-w*0.15, -h*0.95, w*0.3, h*0.2);
+        
+        // Visor
+        ctx.fillStyle = '#0ff';
+        ctx.fillRect(-w*0.08, -h*0.9, w*0.16, w*0.06);
+        
+        // Shoulder armor
+        ctx.fillStyle = '#111';
+        ctx.fillRect(-w*0.3, -h*0.6, w*0.15, h*0.3);
+        ctx.fillRect(w*0.15, -h*0.6, w*0.15, h*0.3);
+        
+        // Armor plates
+        ctx.strokeStyle = '#555';
+        ctx.lineWidth = 2;
+        for(let i = 0; i < 4; i++) {
+            ctx.strokeRect(-w*0.2, -h*0.7 + i*h*0.15, w*0.4, h*0.1);
+        }
+        
+        // Weapon (minigun)
+        ctx.fillStyle = '#333';
+        ctx.fillRect(w*0.2, -h*0.4, w*0.3, w*0.08);
+        ctx.fillRect(w*0.5, -h*0.4, w*0.1, w*0.12);
+        
+    } else if (e.type === 2) { // Runner (Fast enemy)
+        // Slim body
+        ctx.fillStyle = type.color;
+        ctx.fillRect(-w*0.1, -h*0.9, w*0.2, h*0.9);
+        
+        // Head
+        ctx.fillStyle = '#f80';
+        ctx.beginPath();
+        ctx.arc(0, -h*0.85, w*0.08, 0, Math.PI * 2);
+        ctx.fill();
+        
+        // Eyes
+        ctx.fillStyle = '#000';
+        ctx.fillRect(-w*0.03, -h*0.86, w*0.02, w*0.02);
+        ctx.fillRect(w*0.01, -h*0.86, w*0.02, w*0.02);
+        
+        // Sharp claws
+        ctx.fillStyle = '#fff';
+        for(let i = 0; i < 3; i++) {
+            ctx.beginPath();
+            ctx.moveTo(-w*0.15 + i*w*0.05, -h*0.5);
+            ctx.lineTo(-w*0.2 + i*w*0.05, -h*0.4);
+            ctx.lineTo(-w*0.1 + i*w*0.05, -h*0.4);
+            ctx.fill();
+        }
+        
+        // Legs (multiple for speed)
+        ctx.fillStyle = '#950';
+        for(let i = 0; i < 4; i++) {
+            ctx.fillRect(-w*0.15 + i*w*0.1, -h*0.1, w*0.03, h*0.4);
+        }
+        
+    } else if (e.type === 3) { // Sniper
+        // Camo body
+        ctx.fillStyle = type.color;
+        ctx.fillRect(-w*0.12, -h*0.85, w*0.24, h*0.85);
+        
+        // Ghillie suit
+        ctx.fillStyle = '#383';
+        for(let i = 0; i < 20; i++) {
+            ctx.beginPath();
+            ctx.arc(
+                -w*0.1 + Math.random() * w*0.2,
+                -h*0.6 + Math.random() * h*0.5,
+                w*0.02 + Math.random() * w*0.03,
+                0, Math.PI * 2
+            );
+            ctx.fill();
+        }
+        
+        // Sniper rifle
+        ctx.fillStyle = '#321';
+        ctx.fillRect(w*0.05, -h*0.5, w*0.35, w*0.04);
+        ctx.fillStyle = '#222';
+        ctx.fillRect(w*0.4, -h*0.5, w*0.1, w*0.08); // Scope
+        
+        // Scope lens
+        ctx.fillStyle = '#00f';
+        ctx.fillRect(w*0.45, -h*0.49, w*0.02, w*0.02);
+        
+    } else if (e.type === 4) { // Elite
+        // Tech armor
+        ctx.fillStyle = type.color;
+        ctx.fillRect(-w*0.18, -h*0.9, w*0.36, h*0.9);
+        
+        // Visor
+        ctx.fillStyle = '#f00';
+        ctx.fillRect(-w*0.12, -h*0.85, w*0.24, w*0.06);
+        
+        // Tech details
+        ctx.fillStyle = '#0ff';
+        for(let i = 0; i < 3; i++) {
+            ctx.fillRect(-w*0.1 + i*w*0.1, -h*0.6, w*0.04, w*0.04);
+        }
+        
+        // Energy weapon
+        ctx.fillStyle = '#ff0';
+        ctx.fillRect(w*0.15, -h*0.5, w*0.25, w*0.06);
+        ctx.fillStyle = '#0ff';
+        ctx.fillRect(w*0.4, -h*0.5, w*0.05, w*0.1);
+    }
+    
+    // HP Bar
+    ctx.fillStyle = 'red';
+    ctx.fillRect(-w*0.5, -h-10, w, 6);
+    ctx.fillStyle = '#0f0';
+    ctx.fillRect(-w*0.5, -h-10, w*(e.hp/type.hp), 6);
+    
+    ctx.restore();
+}
+
+function drawLootSprite(x, y, w, d) {
+    let t = d.typeIdx !== undefined ? d.typeIdx : d.type; // fix compatibility
+    let colors = ['#0f0', '#ff0', '#531', '#0ff'];
+    let chars = ['+', 'A', 'S', 'P'];
+    ctx.fillStyle = colors[t] || '#fff';
+    ctx.fillRect(x + w*0.3, y + w*0.7, w*0.4, w*0.4);
+    ctx.fillStyle = '#000'; ctx.font = `${Math.ceil(w/2)}px monospace`;
+    ctx.fillText(chars[t] || '?', x+w/2, y+w*0.95);
+}
+
+// --- HIGH DETAIL WEAPONS ---
+function drawWeapon() {
+    if (player.isPunching) return;
+    let bobX = Math.cos(player.walkWobble) * 5;
+    let bobY = Math.abs(Math.sin(player.walkWobble)) * 5;
+    let recoil = player.isFiring * 12; // Visual recoil up
+    let kick = player.isFiring * 4;    // Visual kick back
+
+    let cx = WIDTH / 2;
+    let cy = HEIGHT;
+
+    ctx.save();
+    ctx.translate(cx + bobX, cy - bobY + recoil);
+
+    // 1. PISTOL (High Poly - 40 parts) - УМЕНЬШЕННЫЙ РАЗМЕР
+    if (player.currentWeapon === 0) {
+        let sc = 1.8; // Scale - УМЕНЬШЕНО с 2.5
+        ctx.scale(sc, sc);
+
+        // Slide Base Gradient
+        let slideG = ctx.createLinearGradient(-15, 0, 15, 0);
+        slideG.addColorStop(0, '#2b2b2b'); slideG.addColorStop(0.2, '#555'); slideG.addColorStop(0.5, '#333'); slideG.addColorStop(0.9, '#111');
+        
+        // Grip (Textured)
+        ctx.fillStyle = '#111'; ctx.fillRect(-12, -40, 24, 60);
+        ctx.fillStyle = '#222'; 
+        for(let i=0; i<5; i++) for(let j=0; j<8; j++) ctx.fillRect(-10 + i*4, -38 + j*4, 2, 2); // Grip dots
+
+        // Trigger Guard
+        ctx.strokeStyle = '#222'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, -35, 10, 0, 3.14); ctx.stroke();
+        // Trigger
+        ctx.fillStyle = '#111'; ctx.beginPath(); ctx.moveTo(0, -35); ctx.quadraticCurveTo(5, -30, 0, -25); ctx.stroke();
+
+        // Main Slide
+        ctx.fillStyle = slideG;
+        ctx.beginPath();
+        ctx.moveTo(-15, -70); ctx.lineTo(15, -70); // Top
+        ctx.lineTo(15, -45); ctx.lineTo(10, -40); ctx.lineTo(-10, -40); ctx.lineTo(-15, -45); // Bottom curve
+        ctx.fill();
+
+        // Ejection Port
+        ctx.fillStyle = '#000'; ctx.fillRect(2, -65, 10, 10);
+        ctx.fillStyle = '#444'; ctx.fillRect(3, -64, 8, 8); // Bolt
+
+        // Slide Serrations (Rear)
+        ctx.fillStyle = '#111';
+        for(let i=0; i<6; i++) ctx.fillRect(-14, -68 + i*3, 3, 2);
+        for(let i=0; i<6; i++) ctx.fillRect(11, -68 + i*3, 3, 2);
+
+        // Barrel Tip
+        ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(0, -60, 4, 0, 6.28); ctx.fill();
+        ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(0, -60, 2, 0, 6.28); ctx.fill(); // Hole
+
+        // Sights
+        ctx.fillStyle = '#111'; ctx.fillRect(-3, -73, 6, 4); // Rear
+        ctx.fillStyle = '#111'; ctx.fillRect(-1, -73, 2, 3); // Front
+        ctx.fillStyle = '#0f0'; ctx.fillRect(-0.5, -72, 1, 1); // Tritium Dot
+
+        // Hammer
+        ctx.fillStyle = '#222'; ctx.fillRect(-4, -38, 8, 6);
+
+        // Muzzle Flash
+        if(player.isFiring > 3) {
+            ctx.fillStyle = `rgba(255, 220, 100, 0.8)`;
+            ctx.beginPath(); ctx.arc(0, -75, 15 + Math.random()*5, 0, 6.28); ctx.fill();
+            ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(0, -75, 8, 0, 6.28); ctx.fill();
+        }
+    } 
+    // 2. SHOTGUN (Perspective - Looking Forward)
+    else if (player.currentWeapon === 1) {
+        let sc = 1.6; ctx.scale(sc, sc); // УМЕНЬШЕНО с 2.0
+
+        // Perspective Trick: Top is smaller than bottom
+        
+        // Stock/Receiver
+        ctx.fillStyle = '#321'; // Wood
+        ctx.beginPath(); ctx.moveTo(-20, 0); ctx.lineTo(20, 0); ctx.lineTo(15, -30); ctx.lineTo(-15, -30); ctx.fill();
+        
+        // Metal Receiver
+        ctx.fillStyle = '#222'; 
+        ctx.beginPath(); ctx.moveTo(-15, -30); ctx.lineTo(15, -30); ctx.lineTo(12, -45); ctx.lineTo(-12, -45); ctx.fill();
+        
+        // Break Lever
+        ctx.fillStyle = '#444'; ctx.beginPath(); ctx.arc(0, -35, 5, 0, 3.14); ctx.fill();
+
+        // Barrels (Long Perspective)
+        let bGrad = ctx.createLinearGradient(-10, 0, 10, 0);
+        bGrad.addColorStop(0, '#111'); bGrad.addColorStop(0.4, '#555'); bGrad.addColorStop(0.6, '#555'); bGrad.addColorStop(1, '#111');
+        ctx.fillStyle = bGrad;
+        
+        // Draw Left Barrel
+        ctx.beginPath(); ctx.moveTo(-12, -45); ctx.lineTo(-5, -45); ctx.lineTo(-3, -120); ctx.lineTo(-8, -120); ctx.fill();
+        // Draw Right Barrel
+        ctx.beginPath(); ctx.moveTo(5, -45); ctx.lineTo(12, -45); ctx.lineTo(8, -120); ctx.lineTo(3, -120); ctx.fill();
+
+        // Muzzle Ends (Ovals for perspective)
+        ctx.fillStyle = '#000';
+        ctx.beginPath(); ctx.ellipse(-5.5, -120, 2.5, 1.5, 0, 0, 6.28); ctx.fill(); // Left hole
+        ctx.beginPath(); ctx.ellipse(5.5, -120, 2.5, 1.5, 0, 0, 6.28); ctx.fill(); // Right hole
+
+        // Rib (Connection between barrels)
+        ctx.fillStyle = '#333';
+        ctx.beginPath(); ctx.moveTo(-5, -45); ctx.lineTo(5, -45); ctx.lineTo(3, -120); ctx.lineTo(-3, -120); ctx.fill();
+
+        // Sight Bead
+        ctx.fillStyle = '#cb0'; ctx.beginPath(); ctx.arc(0, -118, 1, 0, 6.28); ctx.fill();
+
+        if(player.isFiring > 3) {
+            ctx.fillStyle = `rgba(255, 150, 0, 0.7)`;
+            ctx.beginPath(); ctx.ellipse(0, -130, 20, 10, 0, 0, 6.28); ctx.fill();
+        }
+    }
+    // 3. PLASMA (Sci-Fi)
+    else if (player.currentWeapon === 2) {
+        let sc = 1.6; ctx.scale(sc, sc); // УМЕНЬШЕНО с 2.0
+        // Bulk body
+        ctx.fillStyle = '#334'; ctx.beginPath(); ctx.moveTo(-20, 10); ctx.lineTo(-15, -60); ctx.lineTo(15, -60); ctx.lineTo(20, 10); ctx.fill();
+        // Vents
+        ctx.fillStyle = '#112'; ctx.fillRect(-18, -50, 6, 40); ctx.fillRect(12, -50, 6, 40);
+        // Coils
+        ctx.strokeStyle = '#0ff'; ctx.lineWidth = 2;
+        for(let i=0; i<5; i++) { ctx.beginPath(); ctx.moveTo(-10, -55 + i*8); ctx.lineTo(10, -55 + i*8); ctx.stroke(); }
+        // Core
+        ctx.fillStyle = '#aff'; ctx.shadowBlur=10; ctx.shadowColor='#0ff'; ctx.fillRect(-5, -55, 10, 40); ctx.shadowBlur=0;
+        
+        if(player.isFiring > 0) {
+             ctx.fillStyle = '#fff'; ctx.shadowBlur=20; ctx.beginPath(); ctx.arc(0, -65, 8, 0, 6.28); ctx.fill(); ctx.shadowBlur=0;
+        }
+    }
+
+    ctx.restore();
+}
+
+function drawHand() {
+    if (!player.isPunching) return; 
+    let t = Date.now() - player.punchTime;
+    let progress = t / 300; 
+    let punchOffset = -Math.sin(progress * Math.PI) * 100; 
+    let cx = 150; let cy = HEIGHT + 50 + punchOffset;
+
+    ctx.save();
+    ctx.translate(cx + 40, cy);
+    ctx.fillStyle = '#100'; ctx.fillRect(-50, 0, 100, 200); // Sleeve
+    ctx.fillStyle = '#dcb'; // Skin
+    ctx.beginPath(); for(let i=-30; i<=30; i+=20) { ctx.arc(i, -20, 18, 0, 6.28); } ctx.fill();
+    ctx.fillRect(-35, -10, 70, 60);
+    ctx.fillStyle = '#cba'; for(let i=-30; i<=30; i+=20) { ctx.beginPath(); ctx.arc(i, -15, 12, 0, 6.28); ctx.fill(); } 
+    ctx.fillStyle = '#dcb'; ctx.beginPath(); ctx.arc(40, 10, 15, 0, 6.28); ctx.fill(); 
+    ctx.restore();
+}
+
+function drawFace() {
+    faceCtx.fillStyle = "#444"; faceCtx.fillRect(0,0,50,60);
+    let shakeX = 0, shakeY = 0;
+    let isPain = player.painTime > 0; let isFire = player.isFiring > 0;
+    if(isPain || isFire) { shakeX = (Math.random()-0.5)*4; shakeY = (Math.random()-0.5)*4; }
+    let cx = 25 + shakeX; let cy = 30 + shakeY;
+    faceCtx.fillStyle = isPain ? "#e88" : "#dcb"; faceCtx.fillRect(cx-15, cy-20, 30, 40); 
+    faceCtx.fillStyle = "#320"; faceCtx.fillRect(cx-17, cy-25, 34, 10); faceCtx.fillRect(cx-17, cy-25, 5, 25); faceCtx.fillRect(cx+12, cy-25, 5, 25);
+    if (isPain) {
+        faceCtx.fillStyle = "#dcb"; faceCtx.fillRect(cx-10, cy-10, 8, 6); faceCtx.fillRect(cx+2, cy-10, 8, 6);
+        faceCtx.fillStyle = "#000"; faceCtx.fillRect(cx-10, cy-7, 8, 2); faceCtx.fillRect(cx+2, cy-7, 8, 2); 
+        faceCtx.beginPath(); faceCtx.arc(cx, cy+12, 6, 0, 6.28); faceCtx.fill(); 
+    } else {
+        faceCtx.fillStyle = "#fff"; faceCtx.fillRect(cx-10, cy-10, 8, 6); faceCtx.fillRect(cx+2, cy-10, 8, 6); 
+        faceCtx.fillStyle = "#000"; let look = 0; if(keys['KeyA']) look=-2; if(keys['KeyD']) look=2;
+        faceCtx.fillRect(cx-7+look, cy-8, 2, 2); faceCtx.fillRect(cx+5+look, cy-8, 2, 2);
+        if (isFire) { faceCtx.fillStyle = "#000"; faceCtx.fillRect(cx-8, cy+10, 16, 5); faceCtx.fillStyle = "#fff"; faceCtx.fillRect(cx-7, cy+11, 14, 3); } 
+        else { faceCtx.fillStyle = "#a87"; faceCtx.fillRect(cx-5, cy+12, 10, 2); }
+    }
+    if(player.hp < 50) { faceCtx.fillStyle = "rgba(180,0,0,0.6)"; faceCtx.fillRect(cx-12, cy-10, 8, 15); }
+}
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+</script>
+</body>
+</html>
